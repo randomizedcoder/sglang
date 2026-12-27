@@ -7,6 +7,10 @@
 # C extensions
 *.so
 
+# Nix build links
+/result
+/result-borrir*
+
 # Distribution / packaging
 .Python
 **/build/
