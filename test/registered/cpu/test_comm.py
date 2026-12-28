@@ -3,6 +3,7 @@ import multiprocessing
 import os
 import traceback
 import unittest
+from collections.abc import Callable
 from multiprocessing import Process
 from pathlib import Path
 
@@ -46,7 +47,7 @@ def run_distributed_test(
         dist.destroy_process_group()
 
 
-def all_reduce_fn(rank, world_size):
+def all_reduce_fn(rank: int, world_size: int) -> None:
     op = dist.ReduceOp.SUM
     for dtype in [torch.float32, torch.bfloat16, torch.float16]:
         tensor = torch.randn(2, 10, dtype=dtype)
@@ -58,16 +59,24 @@ def all_reduce_fn(rank, world_size):
         torch.testing.assert_close(tensor, tensor_shm)
 
 
-def shared_memory_cleanup_fn(rank, world_size):
+def shared_memory_cleanup_fn(rank: int, world_size: int) -> None:
     dist.barrier()
-    path = Path(
+    prefix = (
         f"/dev/shm/deepspeed_allreduce_buffer_{os.getuid()}_localhost_"
-        f"{os.environ['MASTER_PORT']}_default_{rank}"
+        f"{os.environ['MASTER_PORT']}_default_"
     )
+    path = Path(f"{prefix}{rank}")
     exists = path.exists()
     path.unlink(missing_ok=True)
     assert not exists, f"Shared memory still exists: {path}"
     all_reduce_fn(rank, world_size)
+    for fd in Path("/proc/self/fd").iterdir():
+        try:
+            target = os.readlink(fd)
+        except FileNotFoundError:
+            # The directory descriptor can close before readlink.
+            continue
+        assert not target.startswith(prefix), f"Open SHM descriptor: {fd} -> {target}"
 
 
 def all_gather_fn(rank, world_size):
@@ -221,7 +230,12 @@ def group_all_to_all_fn(rank, world_size):
 
 
 class TestComm(CustomTestCase):
-    def _spawn_and_check(self, fn, world_size=2, init_legacy_shm=True):
+    def _spawn_and_check(
+        self,
+        fn: Callable[[int, int], None],
+        world_size: int = 2,
+        init_legacy_shm: bool = True,
+    ) -> None:
         mp.set_start_method("spawn", force=True)
         master_port = find_available_port(23456)
 
@@ -252,8 +266,8 @@ class TestComm(CustomTestCase):
     def test_all_reduce(self):
         self._spawn_and_check(all_reduce_fn, init_legacy_shm=True)
 
-    def test_shared_memory_cleanup(self):
-        """Initialized CPU collectives must not leave named shared memory."""
+    def test_shared_memory_cleanup(self) -> None:
+        """CPU collectives must release SHM names and descriptors after mapping."""
         self._spawn_and_check(shared_memory_cleanup_fn, init_legacy_shm=True)
 
     def test_all_gather(self):
