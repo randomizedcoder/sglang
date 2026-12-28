@@ -12,10 +12,11 @@ import os
 import pickle
 import weakref
 from collections import namedtuple
+from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pkgutil import resolve_name
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, List, Union
 
 import torch
 import torch.distributed
@@ -96,8 +97,8 @@ def diffusion_all_reduce(tensor: torch.Tensor, group_name: str) -> torch.Tensor:
 
 
 def _split_tensor_dict(
-    tensor_dict: Dict[str, Union[torch.Tensor, Any]], prefix: str = ""
-) -> Tuple[List[Tuple[str, Any]], List[torch.Tensor]]:
+    tensor_dict: dict[str, Any], prefix: str = ""
+) -> tuple[list[tuple[str, Any]], list[torch.Tensor]]:
     """Split the tensor dictionary into two parts:
     1. A list of (key, value) pairs. If the value is a tensor, it is replaced
          by its metadata.
@@ -106,7 +107,7 @@ def _split_tensor_dict(
     If the Tensor is nested under `tensor_dict["key1"]["key2"]`, the key of its
     metadata will be "key1%key2".
     """
-    metadata_list: List[Tuple[str, Any]] = []
+    metadata_list: list[tuple[str, Any]] = []
     tensor_list = []
     for key, value in tensor_dict.items():
         assert "%" not in key, (
@@ -138,7 +139,9 @@ def _split_tensor_dict(
     return metadata_list, tensor_list
 
 
-def _update_nested_dict(nested_dict, flattened_key, value):
+def _update_nested_dict(
+    nested_dict: dict[str, Any], flattened_key: str, value: object
+) -> None:
     key_splits = flattened_key.split("%")
     cur_dict = nested_dict
     for k in key_splits[:-1]:
@@ -178,7 +181,7 @@ class GroupCoordinator:
 
     # available attributes:
     rank: int  # global rank
-    ranks: List[int]  # global ranks in the group
+    ranks: list[int]  # global ranks in the group
     world_size: int  # size of the group
     # difference between `local_rank` and `rank_in_group`:
     # if we have a group of size 4 across two nodes:
@@ -327,48 +330,48 @@ class GroupCoordinator:
         )
 
     @property
-    def first_rank(self):
+    def first_rank(self) -> int:
         """Return the global rank of the first process in the group"""
         return self.ranks[0]
 
     @property
-    def last_rank(self):
+    def last_rank(self) -> int:
         """Return the global rank of the last process in the group"""
         return self.ranks[-1]
 
     @property
-    def is_first_rank(self):
+    def is_first_rank(self) -> bool:
         """Return whether the caller is the first process in the group"""
         return self.rank == self.first_rank
 
     @property
-    def is_last_rank(self):
+    def is_last_rank(self) -> bool:
         """Return whether the caller is the last process in the group"""
         return self.rank == self.last_rank
 
     @property
-    def next_rank(self):
+    def next_rank(self) -> int:
         """Return the global rank of the process that follows the caller"""
         rank_in_group = self.rank_in_group
         world_size = self.world_size
         return self.ranks[(rank_in_group + 1) % world_size]
 
     @property
-    def prev_rank(self):
+    def prev_rank(self) -> int:
         """Return the global rank of the process that precedes the caller"""
         rank_in_group = self.rank_in_group
         world_size = self.world_size
         return self.ranks[(rank_in_group - 1) % world_size]
 
     @property
-    def group_next_rank(self):
+    def group_next_rank(self) -> int:
         """Return the group rank of the process that follows the caller"""
         rank_in_group = self.rank_in_group
         world_size = self.world_size
         return (rank_in_group + 1) % world_size
 
     @property
-    def group_prev_rank(self):
+    def group_prev_rank(self) -> int:
         """Return the group rank of the process that precedes the caller"""
         rank_in_group = self.rank_in_group
         world_size = self.world_size
@@ -584,7 +587,9 @@ class GroupCoordinator:
             output_tensor = None
         return output_tensor
 
-    def broadcast(self, input_: torch.Tensor, src: int = 0, async_op: bool = False):
+    def broadcast(
+        self, input_: torch.Tensor, src: int = 0, async_op: bool = False
+    ) -> torch.Tensor:
         """Broadcast the input tensor.
         NOTE: `src` is the local rank of the source rank.
         """
@@ -604,7 +609,7 @@ class GroupCoordinator:
         )
         return input_
 
-    def broadcast_object(self, obj: Optional[Any] = None, src: int = 0):
+    def broadcast_object(self, obj: Any = None, src: int = 0) -> Any:
         """Broadcast the input object.
         NOTE: `src` is the local rank of the source rank.
         """
@@ -630,10 +635,10 @@ class GroupCoordinator:
 
     def broadcast_object_list(
         self,
-        obj_list: List[Any],
+        obj_list: list[Any],
         src: int = 0,
-        group: Optional[ProcessGroup] = None,
-    ):
+        group: ProcessGroup | None = None,
+    ) -> list[Any]:
         """Broadcast the input object list.
         NOTE: `src` is the local rank of the source rank.
         """
@@ -693,8 +698,8 @@ class GroupCoordinator:
         )
 
         # Tensor to receive serialized objects into.
-        object_tensor = torch.empty(  # type: ignore[call-overload]
-            size_tensor.item(),  # type: ignore[arg-type]
+        object_tensor = torch.empty(
+            int(size_tensor.item()),
             dtype=torch.uint8,
             device="cpu",
         )
@@ -713,11 +718,11 @@ class GroupCoordinator:
 
     def broadcast_tensor_dict(
         self,
-        tensor_dict: Optional[Dict[str, Union[torch.Tensor, Any]]] = None,
+        tensor_dict: dict[str, Any] | None = None,
         src: int = 0,
-        group: Optional[ProcessGroup] = None,
-        metadata_group: Optional[ProcessGroup] = None,
-    ) -> Optional[Dict[str, Union[torch.Tensor, Any]]]:
+        group: ProcessGroup | None = None,
+        metadata_group: ProcessGroup | None = None,
+    ) -> dict[str, Any] | None:
         """Broadcast the input tensor dictionary.
         NOTE: `src` is the local rank of the source rank.
         """
@@ -733,7 +738,6 @@ class GroupCoordinator:
 
         rank = self.rank
         if rank == src_global_rank:
-            metadata_list: List[Tuple[Any, Any]] = []
             assert isinstance(tensor_dict, dict), (
                 f"Expecting a dictionary, got {type(tensor_dict)}"
             )
@@ -800,9 +804,9 @@ class GroupCoordinator:
 
     def send_tensor_dict(
         self,
-        tensor_dict: Dict[str, Union[torch.Tensor, Any]],
-        dst: Optional[int] = None,
-    ) -> Optional[Dict[str, Union[torch.Tensor, Any]]]:
+        tensor_dict: dict[str, Any],
+        dst: int | None = None,
+    ) -> dict[str, Any] | None:
         """Send the input tensor dictionary.
         NOTE: `dst` is the local rank of the source rank.
         """
@@ -817,7 +821,6 @@ class GroupCoordinator:
             dst = self.group_next_rank
         assert dst < self.world_size, f"Invalid dst rank ({dst})"
 
-        metadata_list: List[Tuple[Any, Any]] = []
         assert isinstance(tensor_dict, dict), (
             f"Expecting a dictionary, got {type(tensor_dict)}"
         )
@@ -840,9 +843,7 @@ class GroupCoordinator:
                 torch.distributed.send(tensor, dst=self.ranks[dst], group=group)
         return None
 
-    def recv_tensor_dict(
-        self, src: Optional[int] = None
-    ) -> Optional[Dict[str, Union[torch.Tensor, Any]]]:
+    def recv_tensor_dict(self, src: int | None = None) -> dict[str, Any] | None:
         """Recv the input tensor dictionary.
         NOTE: `src` is the local rank of the source rank.
         """
@@ -858,7 +859,7 @@ class GroupCoordinator:
         assert src < self.world_size, f"Invalid src rank ({src})"
 
         recv_metadata_list = self.recv_object(src=src)
-        tensor_dict: Dict[str, Any] = {}
+        tensor_dict: dict[str, Any] = {}
         for key, value in recv_metadata_list:
             if isinstance(value, TensorMetadata):
                 tensor = torch.empty(value.size, dtype=value.dtype, device=value.device)
@@ -879,7 +880,7 @@ class GroupCoordinator:
                 _update_nested_dict(tensor_dict, key, value)
         return tensor_dict
 
-    def barrier(self):
+    def barrier(self) -> None:
         """Barrier synchronization among the group.
         NOTE: don't use `device_group` here! `barrier` in NCCL is
         terrible because it is internally a broadcast operation with
@@ -889,7 +890,7 @@ class GroupCoordinator:
         if self.world_size > 1:
             torch.distributed.barrier(group=self.cpu_group)
 
-    def send(self, tensor: torch.Tensor, dst: Optional[int] = None) -> None:
+    def send(self, tensor: torch.Tensor, dst: int | None = None) -> None:
         """Send a tensor to the destination rank."""
         """NOTE: `dst` is the rank_in_group of the destination rank."""
         if dst is None:
@@ -902,7 +903,7 @@ class GroupCoordinator:
         )
 
     def recv(
-        self, size: torch.Size, dtype: torch.dtype, src: Optional[int] = None
+        self, size: torch.Size, dtype: torch.dtype, src: int | None = None
     ) -> torch.Tensor:
         """Receives a tensor from the src rank."""
         """NOTE: `src` is the rank_in_group of the source rank."""
