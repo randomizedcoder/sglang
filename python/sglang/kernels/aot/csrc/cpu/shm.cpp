@@ -21,7 +21,9 @@
 #include <chrono>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 // states for collectives
@@ -277,23 +279,32 @@ struct shm_context {
   int alltoall_state_idx = 0;
 };
 
-static struct shm_context* default_shm_context = nullptr;
-static std::vector<std::unique_ptr<shm_context>> shm_contexts;
+static std::mutex shm_mutex;
+static std::unordered_map<int64_t, std::shared_ptr<shm_context>> shm_contexts;
+static int64_t next_handle = 0;
+static int64_t default_handle = -1;
 
-static struct shm_context* get_shm_context(int64_t handle) {
+// A collective keeps its mappings alive after the registry drops the handle.
+static std::shared_ptr<shm_context> get_shm_context(int64_t handle) {
+  std::lock_guard lock(shm_mutex);
   if (handle == -1) {
-    TORCH_CHECK(default_shm_context != nullptr, "Default SHM context is not initialized");
-    return default_shm_context;
+    TORCH_CHECK(default_handle != -1, "Default SHM context is not initialized");
+    handle = default_handle;
   }
-  TORCH_CHECK(handle >= 0 && handle < static_cast<int64_t>(shm_contexts.size()), "Invalid SHM context handle: ");
-
-  auto* ctx = shm_contexts[handle].get();
-  TORCH_CHECK(ctx != nullptr, "SHM context is null");
-  return ctx;
+  auto it = shm_contexts.find(handle);
+  TORCH_CHECK(it != shm_contexts.end(), "Invalid SHM context handle: ", handle);
+  return it->second;
 }
 
-int64_t shm_get_group_size(int64_t handle) {
-  return get_shm_context(handle)->group_size;
+void shm_group_destroy(int64_t handle) {
+  std::shared_ptr<shm_context> retired;
+  {
+    std::lock_guard lock(shm_mutex);
+    auto it = shm_contexts.find(handle);
+    TORCH_CHECK(it != shm_contexts.end() && handle != default_handle, "Invalid SHM group handle: ", handle);
+    retired = std::move(it->second);
+    shm_contexts.erase(it);
+  }
 }
 
 void wait_buffer_state_until_2(
@@ -328,9 +339,10 @@ void reduce_all_buffers(
   }
 }
 
-int64_t shm_initialize(int size, int rank, const char* addr_string, const char* port_string, const char* group_name) {
+static int64_t shm_initialize(
+    int size, int rank, const char* addr_string, const char* port_string, const char* group_name, bool is_default) {
   TORCH_CHECK(rank >= 0 && rank < size, "Invalid SHM group rank ", rank, " for size ", size);
-  auto ctx = std::make_unique<shm_context>();
+  auto ctx = std::make_shared<shm_context>();
   ctx->group_size = size;
   ctx->group_rank = rank;
   ctx->workspace.resize(size);
@@ -415,14 +427,15 @@ int64_t shm_initialize(int size, int rank, const char* addr_string, const char* 
 
   finish_initialization(ctx->workspace[0].get(), rank, size, deadline, shm_name_prefix);
 
-  const int64_t handle = static_cast<int64_t>(shm_contexts.size());
-  shm_contexts.push_back(std::move(ctx));
+  std::lock_guard lock(shm_mutex);
+  const int64_t handle = next_handle++;
+  shm_contexts.emplace(handle, std::move(ctx));
+  if (is_default) default_handle = handle;
   return handle;
 }
-void shm_default_initialize(int size, int rank, const char* addr_string, const char* port_string) {
-  int64_t handle = shm_initialize(size, rank, addr_string, port_string, "default");
 
-  default_shm_context = shm_contexts[handle].get();
+void shm_default_initialize(int size, int rank, const char* addr_string, const char* port_string) {
+  shm_initialize(size, rank, addr_string, port_string, "default", /*is_default=*/true);
 }
 
 int64_t shm_group_initialize(const std::string& group_name, int64_t group_size, int64_t group_rank) {
@@ -432,7 +445,7 @@ int64_t shm_group_initialize(const std::string& group_name, int64_t group_size, 
   TORCH_CHECK(addr_string != nullptr, "MASTER_ADDR is not set");
   TORCH_CHECK(port_string != nullptr, "MASTER_PORT is not set");
 
-  return shm_initialize(group_size, group_rank, addr_string, port_string, group_name.c_str());
+  return shm_initialize(group_size, group_rank, addr_string, port_string, group_name.c_str(), /*is_default=*/false);
 }
 
 size_t slice_size(size_t chunk_el, int slice_idx, int group_size) {
@@ -570,15 +583,15 @@ void distributed_naive_reduce(
 }
 
 void all_reduce_outer_loop(torch::Tensor& data, size_t numel, int data_size, int64_t handle) {
-  auto* ctx = get_shm_context(handle);
+  auto ctx = get_shm_context(handle);
   for (int offset = 0; offset < data_size; offset += MAX_BUF_SIZE) {
     auto data_ptr = ((char*)(data.data_ptr()) + offset);
     size_t chunk_size = data_size - offset > MAX_BUF_SIZE ? MAX_BUF_SIZE : data_size - offset;
     size_t chunk_el = chunk_size / (data_size / numel);
     if (chunk_size < NAIVE_ALLREDUCE_THRESHOLD) {
-      symmetric_naive_all_reduce(ctx, data_ptr, data.scalar_type(), chunk_size, chunk_el);
+      symmetric_naive_all_reduce(ctx.get(), data_ptr, data.scalar_type(), chunk_size, chunk_el);
     } else {
-      distributed_naive_reduce(ctx, data_ptr, data.scalar_type(), chunk_size, chunk_el);
+      distributed_naive_reduce(ctx.get(), data_ptr, data.scalar_type(), chunk_size, chunk_el);
     }
   }
 }
@@ -643,7 +656,12 @@ void naive_all_gather(
 template <int STATE_GROUP>
 torch::Tensor&
 all_gather(torch::Tensor& result, torch::Tensor& data, int dim, size_t numel, int data_size, int64_t handle) {
-  auto* ctx = get_shm_context(handle);
+  auto ctx = get_shm_context(handle);
+  if constexpr (STATE_GROUP == STATE_GROUP_ALL_GATHER) {
+    auto result_shape = data.sizes().vec();
+    result_shape[dim] *= ctx->group_size;
+    result = torch::empty(result_shape, data.options());
+  }
   size_t dim_el = data.stride(dim) * data.size(dim);
   int dtype_size = data_size / numel;
   size_t dim_size = dim_el * dtype_size;
@@ -655,7 +673,7 @@ all_gather(torch::Tensor& result, torch::Tensor& data, int dim, size_t numel, in
       size_t chunk_size = dim_size - offset > MAX_BUF_SIZE ? MAX_BUF_SIZE : dim_size - offset;
       size_t chunk_el = chunk_size / dtype_size;
       naive_all_gather<STATE_GROUP>(
-          ctx,
+          ctx.get(),
           result_ptr + i * dim_size * ctx->group_size + offset,
           data_ptr + i * dim_size + offset,
           dim_size,
@@ -740,7 +758,7 @@ void naive_reduce_scatter(
 }
 
 void reduce_scatter_outer_loop(torch::Tensor& output, torch::Tensor& data, size_t numel, int64_t handle) {
-  auto* ctx = get_shm_context(handle);
+  auto ctx = get_shm_context(handle);
   TORCH_CHECK(
       static_cast<size_t>(output.numel()) * ctx->group_size == numel,
       "SHM reduce-scatter expects input numel == output numel * group size");
@@ -757,12 +775,12 @@ void reduce_scatter_outer_loop(torch::Tensor& output, torch::Tensor& data, size_
     auto data_ptr = (char*)data.data_ptr() + offset * element_size;
     auto output_ptr = (char*)output.data_ptr() + offset * element_size;
 
-    naive_reduce_scatter(ctx, output_ptr, data_ptr, data.scalar_type(), chunk_n, per_rank_el, element_size);
+    naive_reduce_scatter(ctx.get(), output_ptr, data_ptr, data.scalar_type(), chunk_n, per_rank_el, element_size);
   }
 }
 
 void all_to_all(char* output_ptr, char* input_ptr, size_t data_size, int64_t handle) {
-  auto* ctx = get_shm_context(handle);
+  auto ctx = get_shm_context(handle);
 
   TORCH_CHECK(data_size <= MAX_BUF_SIZE, "SHM all-to-all input size exceeds maximum buffer size");
   TORCH_CHECK(data_size % ctx->group_size == 0, "SHM all-to-all input size must be divisible by group size");
@@ -799,7 +817,7 @@ void all_to_all(char* output_ptr, char* input_ptr, size_t data_size, int64_t han
   // wait until all ranks copy the buffer
   for (int i = 0; i < ctx->group_size; i++) {
     if (i != ctx->group_rank) {
-      wait_buffer_state_until_2(ctx, i, copy_current, copy_next, STATE_GROUP_ALL_TO_ALL);
+      wait_buffer_state_until_2(ctx.get(), i, copy_current, copy_next, STATE_GROUP_ALL_TO_ALL);
     }
   }
 

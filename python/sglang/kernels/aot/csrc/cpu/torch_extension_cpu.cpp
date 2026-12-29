@@ -1349,6 +1349,7 @@ TORCH_LIBRARY_FRAGMENT(sgl_kernel, m) {
   m.impl("pack_qkv_destination_major_cpu", torch::kCPU, &pack_qkv_destination_major_cpu);
   // explicit group context initialization
   m.def("shm_group_initialize(str group_name, int group_size, int group_rank) -> int");
+  m.def("shm_group_destroy(int handle) -> ()");
 
   // all_to_all
   m.def("shm_alltoall(Tensor(a!) output_tensor, Tensor data, int handle) -> ()");
@@ -1460,6 +1461,7 @@ TORCH_LIBRARY_IMPL(sgl_kernel, CatchAll, m) {
   m.impl("init_cpu_threads_env", init_cpu_threads_env);
   m.impl("initialize", &initialize);
   m.impl("shm_group_initialize", &shm_group_initialize);
+  m.impl("shm_group_destroy", &shm_group_destroy);
 }
 
 REGISTER_EXTENSION(common_ops)

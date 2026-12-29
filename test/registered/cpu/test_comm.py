@@ -8,6 +8,7 @@ from multiprocessing import Process
 from pathlib import Path
 from typing import NamedTuple
 
+import pytest
 import sgl_kernel  # noqa: F401
 import torch
 import torch.distributed as dist
@@ -65,9 +66,9 @@ def shared_memory_cleanup_fn(rank: int, world_size: int) -> None:
     dist.barrier()
     prefix = (
         f"/dev/shm/deepspeed_allreduce_buffer_{os.getuid()}_localhost_"
-        f"{os.environ['MASTER_PORT']}_default_"
+        f"{os.environ['MASTER_PORT']}_"
     )
-    path = Path(f"{prefix}{rank}")
+    path = Path(f"{prefix}default_{rank}")
     exists = path.exists()
     path.unlink(missing_ok=True)
     assert not exists, f"Shared memory still exists: {path}"
@@ -79,6 +80,30 @@ def shared_memory_cleanup_fn(rank: int, world_size: int) -> None:
             # The directory descriptor can close before readlink.
             continue
         assert not target.startswith(prefix), f"Open SHM descriptor: {fd} -> {target}"
+
+    group_prefix = f"{prefix}cleanup_"
+    maps = Path("/proc/self/maps")
+    previous: int | None = None
+    for _ in range(2):
+        handle: int = torch.ops.sgl_kernel.shm_group_initialize(
+            "cleanup", world_size, rank
+        )
+        assert handle != previous
+        assert group_prefix in maps.read_text()
+        tensor = torch.ones(4)
+        torch.ops.sgl_kernel.shm_allreduce(tensor, dist.ReduceOp.SUM, handle)
+        torch.testing.assert_close(tensor, torch.full_like(tensor, world_size))
+        dist.barrier()
+        torch.ops.sgl_kernel.shm_group_destroy(handle)
+        assert group_prefix not in maps.read_text()
+        with pytest.raises(RuntimeError, match="Invalid SHM context handle"):
+            torch.ops.sgl_kernel.shm_allreduce(tensor, dist.ReduceOp.SUM, handle)
+        with pytest.raises(RuntimeError, match="Invalid SHM group handle"):
+            torch.ops.sgl_kernel.shm_group_destroy(handle)
+        previous = handle
+        dist.barrier()
+
+    all_reduce_fn(rank, world_size)
 
 
 def all_gather_fn(rank, world_size):
@@ -308,7 +333,7 @@ class TestComm(CustomTestCase):
         self._spawn_and_check(all_reduce_fn, init_legacy_shm=True)
 
     def test_shared_memory_cleanup(self) -> None:
-        """CPU collectives must release SHM names and descriptors after mapping."""
+        """Retiring a named group must unmap its workspaces and preserve the default group."""
         self._spawn_and_check(shared_memory_cleanup_fn, init_legacy_shm=True)
 
     def test_all_gather(self):
