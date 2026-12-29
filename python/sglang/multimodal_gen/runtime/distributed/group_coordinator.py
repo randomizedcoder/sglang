@@ -15,7 +15,17 @@ from collections import namedtuple
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pkgutil import resolve_name
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    Literal,
+    Optional,
+    Tuple,
+    Union,
+    overload,
+)
 
 import torch
 import torch.distributed
@@ -489,13 +499,35 @@ class GroupCoordinator:
         torch.distributed.all_reduce(output, group=self.device_group)
         return output
 
+    @overload
+    def all_gather(
+        self,
+        input_: torch.Tensor,
+        dim: int = 0,
+        separate_tensors: Literal[False] = False,
+    ) -> torch.Tensor: ...
+
+    @overload
+    def all_gather(
+        self,
+        input_: torch.Tensor,
+        dim: int = 0,
+        *,
+        separate_tensors: Literal[True],
+    ) -> list[torch.Tensor]: ...
+
+    @overload
     def all_gather(
         self, input_: torch.Tensor, dim: int = 0, separate_tensors: bool = False
-    ) -> Union[torch.Tensor, List[torch.Tensor]]:
+    ) -> torch.Tensor | list[torch.Tensor]: ...
+
+    def all_gather(
+        self, input_: torch.Tensor, dim: int = 0, separate_tensors: bool = False
+    ) -> torch.Tensor | list[torch.Tensor]:
         world_size = self.world_size
         # Bypass the function if we are using only 1 GPU.
         if world_size == 1:
-            return input_
+            return [input_] if separate_tensors else input_
         assert -input_.dim() <= dim < input_.dim(), (
             f"Invalid dim ({dim}) for input tensor with shape {input_.size()}"
         )
@@ -528,6 +560,10 @@ class GroupCoordinator:
             input_ = input_.contiguous()
         all_gather_single(output_tensor, input_, group=self.device_group)
 
+        if separate_tensors:
+            # all_gather_into_tensor packs each rank's input along dimension zero.
+            return list(output_tensor.chunk(world_size, dim=0))
+
         if dim != 0:
             input_size[0] //= world_size
             output_tensor = output_tensor.reshape(
@@ -538,51 +574,9 @@ class GroupCoordinator:
             )
             output_tensor = output_tensor.movedim(0, dim)
 
-        if separate_tensors:
-            tensor_list = [
-                output_tensor.reshape(-1)
-                .narrow(0, input_.numel() * i, input_.numel())
-                .view_as(input_)
-                for i in range(world_size)
-            ]
-            return tensor_list
-        else:
-            input_size = list(input_.size())
-            input_size[dim] = input_size[dim] * world_size
-            # Reshape
-            output_tensor = output_tensor.reshape(input_size)
-            return output_tensor
-
-    def gather(self, input_: torch.Tensor, dst: int = 0, dim: int = -1) -> torch.Tensor:
-        """
-        NOTE: We assume that the input tensor is on the same device across
-        all the ranks.
-        NOTE: `dst` is the local rank of the destination rank.
-        """
-        world_size = self.world_size
-        # Bypass the function if we are using only 1 GPU.
-        if world_size == 1:
-            return input_
-        assert -input_.dim() <= dim < input_.dim(), (
-            f"Invalid dim ({dim}) for input tensor with shape {input_.size()}"
-        )
-        if dim < 0:
-            # Convert negative dim to positive.
-            dim += input_.dim()
-        # Allocate output tensor.
-        if self.rank_in_group == dst:
-            gather_list = [torch.empty_like(input_) for _ in range(world_size)]
-        else:
-            gather_list = None
-        # Gather.
-        torch.distributed.gather(
-            input_, gather_list, dst=self.ranks[dst], group=self.device_group
-        )
-        if self.rank_in_group == dst:
-            output_tensor = torch.cat(gather_list, dim=dim)
-        else:
-            output_tensor = None
-        return output_tensor
+        input_size = list(input_.size())
+        input_size[dim] *= world_size
+        return output_tensor.reshape(input_size)
 
     def broadcast(self, input_: torch.Tensor, src: int = 0, async_op: bool = False):
         """Broadcast the input tensor.
