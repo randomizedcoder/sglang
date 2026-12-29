@@ -15,7 +15,17 @@ from collections import namedtuple
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pkgutil import resolve_name
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    Literal,
+    Optional,
+    Tuple,
+    Union,
+    overload,
+)
 
 import torch
 import torch.distributed
@@ -489,13 +499,35 @@ class GroupCoordinator:
         torch.distributed.all_reduce(output, group=self.device_group)
         return output
 
+    @overload
+    def all_gather(
+        self,
+        input_: torch.Tensor,
+        dim: int = 0,
+        separate_tensors: Literal[False] = False,
+    ) -> torch.Tensor: ...
+
+    @overload
+    def all_gather(
+        self,
+        input_: torch.Tensor,
+        dim: int = 0,
+        *,
+        separate_tensors: Literal[True],
+    ) -> list[torch.Tensor]: ...
+
+    @overload
+    def all_gather(
+        self, input_: torch.Tensor, dim: int = 0, separate_tensors: bool = False
+    ) -> torch.Tensor | list[torch.Tensor]: ...
+
     def all_gather(
         self, input_: torch.Tensor, dim: int = 0, separate_tensors: bool = False
     ) -> torch.Tensor | list[torch.Tensor]:
         world_size = self.world_size
         # Bypass the function if we are using only 1 GPU.
         if world_size == 1:
-            return input_
+            return [input_] if separate_tensors else input_
         assert -input_.dim() <= dim < input_.dim(), (
             f"Invalid dim ({dim}) for input tensor with shape {input_.size()}"
         )

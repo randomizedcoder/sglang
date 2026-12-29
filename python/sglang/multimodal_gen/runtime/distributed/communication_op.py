@@ -4,6 +4,8 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 # Adapted from https://github.com/vllm-project/vllm/blob/v0.7.3/vllm/distributed/communication_op.py
 
+from typing import Literal, overload
+
 import torch
 import torch.distributed as dist
 
@@ -50,9 +52,21 @@ def sequence_model_parallel_all_reduce(input_: torch.Tensor) -> torch.Tensor:
     return get_sp_group().all_reduce(input_)
 
 
+@overload
+def cfg_model_parallel_all_gather(
+    input_: torch.Tensor, dim: int = -1, separate_tensors: Literal[False] = False
+) -> torch.Tensor: ...
+
+
+@overload
+def cfg_model_parallel_all_gather(
+    input_: torch.Tensor, dim: int = -1, *, separate_tensors: Literal[True]
+) -> list[torch.Tensor]: ...
+
+
 def cfg_model_parallel_all_gather(
     input_: torch.Tensor, dim: int = -1, separate_tensors: bool = False
-) -> torch.Tensor:
+) -> torch.Tensor | list[torch.Tensor]:
     """All-gather the input tensor across model parallel group."""
     return get_cfg_group().all_gather(input_, dim, separate_tensors)
 
