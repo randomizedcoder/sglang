@@ -231,7 +231,8 @@ class GroupCoordinator:
         assert self.device_group is not None
 
         self.device = get_local_torch_device()
-        self.shm_handle = None
+        self.shm_handle: int | None = None
+        self._release_shm: Callable[[], None] | None = None
         local_size = int(os.environ.get("LOCAL_SIZE", "0"))
         self.is_single_node = local_size > 0 and global_world_size == local_size
         if (
@@ -251,6 +252,12 @@ class GroupCoordinator:
                     self.rank_in_group,
                 )
             )
+            # An older sgl_kernel cannot release groups; its mappings last until exit.
+            if hasattr(torch.ops.sgl_kernel, "shm_group_destroy"):
+                # Registered before the barrier so a failed setup also unmaps.
+                self._release_shm = weakref.finalize(
+                    self, torch.ops.sgl_kernel.shm_group_destroy, self.shm_handle
+                )
             torch.distributed.barrier(group=self.cpu_group)
 
         self.device_communicator: DeviceCommunicatorBase = None  # type: ignore
@@ -918,6 +925,10 @@ class GroupCoordinator:
         return tensor
 
     def destroy(self) -> None:
+        if self._release_shm is not None:
+            self._release_shm()
+            self._release_shm = None
+        self.shm_handle = None
         if self.device_group is not None:
             torch.distributed.destroy_process_group(self.device_group)
         if self.cpu_group is not None and self.cpu_group is not self.device_group:
@@ -983,13 +994,10 @@ class SequenceParallelGroupCoordinator(GroupCoordinator):
         self.ulysses_rank = torch.distributed.get_rank(self.ulysses_group)
         self.ring_world_size = torch.distributed.get_world_size(self.ring_group)
         self.ring_rank = torch.distributed.get_rank(self.ring_group)
-        self.ulysses_shm_handle = None
-        if (
-            current_platform.is_cpu()
-            and self.ulysses_world_size > 1
-            and hasattr(torch.ops.sgl_kernel, "shm_group_initialize")
-        ):
-            # TODO: Initialize a dedicated SHM handle for the Ulysses subgroup
-            # when Ring Attention is supported on CPU. The current SP handle
-            # is only valid when ring_degree == 1.
-            self.ulysses_shm_handle = self.shm_handle
+
+    @property
+    def ulysses_shm_handle(self) -> int | None:
+        # TODO: Initialize a dedicated SHM handle for the Ulysses subgroup
+        # when Ring Attention is supported on CPU. The SP handle spans the
+        # Ulysses subgroup only when ring_degree == 1.
+        return self.shm_handle if self.ring_world_size == 1 else None

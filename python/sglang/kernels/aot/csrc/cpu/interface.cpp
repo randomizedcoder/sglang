@@ -2,8 +2,6 @@
 
 #include "shm.h"
 
-static int world_size = -1;
-
 static bool is_initialized = false;
 
 void initialize(int64_t size, int64_t rank) {
@@ -32,7 +30,6 @@ void initialize(int64_t size, int64_t rank) {
   if (size >= 1 && size == ls) {
     shm_default_initialize(size, rank, addr_string, port_string);
   }
-  world_size = size;
   is_initialized = true;
 }
 
@@ -51,10 +48,7 @@ torch::Tensor shm_allgather(torch::Tensor& data, int64_t dim, int64_t handle) {
   if (dim < 0) {
     dim += data.dim();
   }
-  int64_t group_size = handle == -1 ? world_size : shm_get_group_size(handle);
-  std::vector<int64_t> result_shape = data.sizes().vec();
-  result_shape[dim] *= group_size;
-  torch::Tensor result_tensor = torch::empty(result_shape, data.options());
+  torch::Tensor result_tensor;
   return all_gather<STATE_GROUP_ALL_GATHER>(result_tensor, data, dim, numel, data_size, handle);
 }
 
