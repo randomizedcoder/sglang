@@ -25,6 +25,7 @@ from sglang.srt.layers.quantization.online_quantization import CopyNumelCounter
 from sglang.srt.layers.quantization.quark.schemes import QuarkLinearScheme
 from sglang.srt.layers.quantization.quark.utils import Nvfp4SourceConfig
 from sglang.srt.utils import is_hip
+from sglang.srt.utils.aiter import has_aiter
 from sglang.srt.utils.custom_op import direct_register_custom_op
 from sglang.srt.utils.device import is_gfx95_supported, is_gfx1250_supported
 
@@ -161,7 +162,7 @@ def _dequant_mxfp4_to_bf16(
     return w.to(torch.bfloat16)
 
 
-if _is_hip:
+if _is_hip and has_aiter():
     from aiter import gemm_a4w4 as _gemm_a4w4_orig
     from aiter import per_1x32_f4_quant_hip as _per_1x32_f4_quant_hip_orig
     from aiter.ops.shuffle import shuffle_weight
