@@ -13,6 +13,7 @@
 # ==============================================================================
 """AITER utility helpers."""
 
+import importlib.util
 import logging
 import os
 import sys
@@ -27,6 +28,11 @@ logger = logging.getLogger(__name__)
 def use_aiter() -> bool:
     """Whether AITER kernels are on: a ROCm build with SGLANG_USE_AITER set."""
     return get_platform().is_hip and envs.SGLANG_USE_AITER.get()
+
+
+def has_aiter() -> bool:
+    """Whether the aiter package is installed; it has no kernels for cards before gfx942."""
+    return importlib.util.find_spec("aiter") is not None
 
 
 def use_aiter_gfx95() -> bool:

@@ -31,7 +31,7 @@ from sglang.srt.utils import (
     is_gfx1250_supported,
     is_hip,
 )
-from sglang.srt.utils.aiter import use_aiter
+from sglang.srt.utils.aiter import has_aiter, use_aiter
 
 NVFP4_BLOCK_SIZE = 16
 
@@ -106,7 +106,7 @@ def _rank_chunk_padding_loader(weight_loader, *, tp_size: int):
 # gfx950. Using the wrong layout silently corrupts the dequant scales.
 _is_gfx1250 = is_gfx1250_supported()
 
-if _is_hip:
+if _is_hip and has_aiter():
     from aiter.ops.triton.quant import dynamic_mxfp4_quant
 else:
     dynamic_mxfp4_quant = None

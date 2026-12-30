@@ -20,6 +20,7 @@ from sglang.srt.layers.quantization.fp8 import Fp8LinearMethod
 from sglang.srt.layers.utils.common import set_weight_attrs
 from sglang.srt.runtime_context import get_parallel
 from sglang.srt.utils import BAR_FORMAT, is_hip
+from sglang.srt.utils.aiter import has_aiter
 
 if TYPE_CHECKING:
     from sglang.srt.layers.moe.token_dispatcher import DispatchOutput
@@ -27,9 +28,10 @@ if TYPE_CHECKING:
 _is_hip = is_hip()
 
 
-if _is_hip:
+if _is_hip and has_aiter():
     from aiter.ops.shuffle import shuffle_weight
 
+if _is_hip:
     ON_GFX950 = "gfx950" in torch.cuda.get_device_properties("cuda").gcnArchName
 
 logger = logging.getLogger(__name__)

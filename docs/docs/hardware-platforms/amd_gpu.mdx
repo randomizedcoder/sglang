@@ -237,7 +237,7 @@ The Radeon Instinct MI50 (`gfx906`, 32 GB) is **not** covered by the ROCm Docker
 - `--dtype float16`: bfloat16 matmuls are 7-15x slower than float16 on this card
 - `--attention-backend triton`
 - `--sampling-backend pytorch`
-- Leave `SGLANG_USE_AITER` unset. AITER has no gfx906 kernels, but the `aiter` package must still be importable: SGLang imports it at startup on every ROCm device.
+- Leave `SGLANG_USE_AITER` unset and do not install `aiter`: it has no gfx906 kernels. Models that need AITER on AMD (for example DeepSeek-V4 and GLM-5) are not available.
 
 ```bash Command
 python3 -m sglang.launch_server \
