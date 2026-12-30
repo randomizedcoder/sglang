@@ -227,3 +227,24 @@ docker run -it --rm \
 - LLM / SRT: `--attention-backend triton` (or rely on the gfx115 auto-default), `--num-gpus 1`
 - Diffusion / DiT (e.g. Wan2.2): `--attention-backend torch_sdpa`, `--num-gpus 1`
 - Keep `SGLANG_USE_AITER=0` (already set in the official image)
+
+## MI50 / gfx906 (Vega 20)
+
+The Radeon Instinct MI50 (`gfx906`, 32 GB) is **not** covered by the ROCm Docker images. Build `sgl-kernel` on the machine that has the card, following [Install from Source](#install-from-source): `setup_rocm.py` takes the target from the visible GPU.
+
+**Serving flags on gfx906**:
+
+- `--dtype float16`: bfloat16 matmuls are 7-15x slower than float16 on this card
+- `--attention-backend triton`
+- `--sampling-backend pytorch`
+- Leave `SGLANG_USE_AITER` unset. AITER has no gfx906 kernels, but the `aiter` package must still be importable: SGLang imports it at startup on every ROCm device.
+
+```bash Command
+python3 -m sglang.launch_server \
+  --model-path Qwen/Qwen2.5-0.5B-Instruct \
+  --attention-backend triton \
+  --sampling-backend pytorch \
+  --dtype float16
+```
+
+Tested with one MI50 on ROCm 10.1 and torch 2.15.0: `Qwen/Qwen2.5-0.5B-Instruct` generates about 57 tokens/s on a single stream.
